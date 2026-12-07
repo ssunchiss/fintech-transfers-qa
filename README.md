@@ -1,42 +1,42 @@
 # Fintech Transfers QA
 
-Автотесты REST API для перевода рублей между двумя демо-счетами. Python и pytest поднимают локальный HTTP-сервер и отдельную базу SQLite для каждого теста. Проверки сверяют HTTP-ответы, остатки на обоих счетах и журнал переводов в SQL.
+Two concurrent requests each try to transfer RUB 70 from an account with RUB 100 available. With distinct idempotency keys, one request succeeds and the other gets an insufficient-funds response. With the same key, both responses identify the same transfer. In both cases the tests verify a single debit, a single credit, and one journal entry in SQLite. [Concurrent transfer test](tests/test_transfers.py#L66)
 
-## Запуск
+This suite exercises a local REST API for transfers between two demo accounts. Pytest starts the HTTP server on a free port and creates an isolated SQLite database for each test.
 
-Из папки проекта с Python 3.13:
+## Quick start
+
+Requires Python 3.13. Run from the repository root:
 
 ```bash
-python3 -m venv .venv
+python3.13 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements.txt
 .venv/bin/python -m pytest -q
 ```
 
-В Windows используй `py -3.13 -m venv .venv` и `.venv\Scripts\python.exe` вместо `.venv/bin/python`.
+On Windows, use `py -3.13 -m venv .venv` and substitute `.venv\Scripts\python.exe` for `.venv/bin/python`. Installation requires PyPI access. The tests use loopback and synthetic accounts.
 
-При установке зависимости скачиваются с PyPI. Сам прогон использует loopback `127.0.0.1`, свободный порт и временную SQLite. Ключи API, аккаунты и реальные платёжные данные для запуска не нужны. `Idempotency-Key` в запросах — идентификатор повтора, который задаёт тест.
+## API and coverage
 
-## Контракт
+`POST /transfers` accepts an `Idempotency-Key` header and a JSON body such as `{"sender":"alice","recipient":"bob","amount":3000}`. Amounts are integers in kopecks. The demo accounts start with RUB 100 and RUB 25.
 
-`POST /transfers` принимает заголовок `Idempotency-Key` и JSON `{"sender": "alice", "recipient": "bob", "amount": 3000}`. Сумма передаётся целым числом в копейках. Начальные остатки составляют 100 ₽ у Alice и 25 ₽ у Bob.
-
-| Сценарий | HTTP | Что проверяем в SQL |
+| Scenario | HTTP status | SQL assertion |
 | --- | --- | --- |
-| Успешный перевод, включая 1 копейку и весь остаток | 201 | Сумма списана и зачислена, в журнале одна запись |
-| Недостаточно средств | 409 | Остатки прежние, журнал пуст |
-| Повтор успешного запроса с тем же ключом и полями | 200 | Возвращается исходный ID, списание одно |
-| Успешный ключ повторно использован с другой суммой | 409 | Состояние после первого перевода сохраняется |
-| Два одновременных запроса по 70 ₽ с разными ключами | 201 и 409 | Один перевод, остатки 30 ₽ и 95 ₽ |
-| Два одновременных запроса по 70 ₽ с одинаковым ключом | 201 и 200 | Один перевод и одинаковый ID в ответах |
-| Неверная сумма, перевод самому себе, неизвестный счёт, отсутствующий ключ | 400, 404 или 422 | Остатки прежние, журнал пуст |
+| Valid transfer, including one kopeck or the entire balance | 201 | Both balances and the journal reflect the transfer |
+| Insufficient funds | 409 | Balances and journal are unchanged |
+| Replay with the same key and payload | 200 | The original transfer ID is returned and no additional money moves |
+| Reuse of a successful key with a different amount | 409 | The original transfer remains intact |
+| Concurrent requests with distinct keys | 201 and 409 | One journal entry and final balances of RUB 30 and RUB 95 |
+| Concurrent requests with the same key | 201 and 200 | The responses share one transfer ID and the journal contains one entry |
+| Invalid amount, self-transfer, unknown account, or missing key | 422, 404, or 400 | Balances and journal are unchanged |
 
-SQLite выполняет списание, зачисление и запись перевода в одной транзакции. Ключ закрепляется за успешно проведённым переводом.
+SQLite commits the debit, credit, and journal entry in one transaction. A key is recorded when the transfer succeeds.
 
-## Локальные отчёты
+## Reports
 
 ```bash
 .venv/bin/python -m pytest --junitxml=junit.xml --alluredir=allure-results --clean-alluredir
 allure serve allure-results
 ```
 
-Для просмотра отчёта нужен Allure CLI. К результатам приложены остатки и журнал переводов.
+The report includes SQLite balance and journal snapshots. Viewing it requires the Allure CLI.
